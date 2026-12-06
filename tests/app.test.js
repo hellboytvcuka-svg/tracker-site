@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {changeItem,validDate,validTime,monthDays,shiftDate,validBoard} from '../app.js';
+import {changeItem,validDate,validTime,monthDays,shiftDate,validBoard,visibleItems} from '../app.js';
 const board={cols:[{id:'person1',name:'Артём',color:'#f55b25',cards:[{id:'card1',title:'Задачи',deadline:'',items:[{id:'task1',text:'Задача без даты',deadline:'',done:false,extra:'preserved'},{id:'task2',text:'Вторая задача',deadline:'2026-12-10',done:true}]}]}]};
 test('a saved task can receive, change and clear its deadline while keeping its identity and every other field',()=>{
   const add=changeItem(board,'person1','card1','task1',{deadline:'2026-12-12'});
@@ -12,6 +12,7 @@ test('task IDs survive reordering, editing text and toggling completion',()=>{
   const moved=structuredClone(board);moved.cols[0].cards[0].items.reverse();
   const changed=changeItem(moved,'person1','card1','task1',{text:'Новое название',done:true,deadline:'2027-02-01'});
   assert.deepEqual(changed.cols[0].cards[0].items[0],board.cols[0].cards[0].items[1]);
+  const visible=visibleItems(moved.cols[0].cards[0].items,true);assert.equal(visible.length,1);assert.equal(visible[0].index,1);assert.equal(visible[0].item.id,'task1');assert.equal(visibleItems(moved.cols[0].cards[0].items,false).length,2);
   assert.equal(changed.cols[0].cards[0].items[1].id,'task1');assert.equal(changed.cols[0].cards[0].items[1].extra,'preserved');
   assert.throws(()=>changeItem(board,'person1','card1','missing',{deadline:''}));
 });

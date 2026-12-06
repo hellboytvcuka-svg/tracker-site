@@ -1,5 +1,6 @@
 const $=id=>document.getElementById(id);
 export const clone=value=>JSON.parse(JSON.stringify(value));
+export const visibleItems=(items,hideDone)=>items.map((item,index)=>({item,index})).filter(({item})=>!hideDone||!item.done);
 export function validDate(value){if(value==='')return true;if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;const d=new Date(value+'T12:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===value;}
 export const validTime=value=>value===''||/^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 export function today(){return new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date());}
@@ -25,6 +26,7 @@ const uid=()=>crypto.randomUUID();
 const fingerprint=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(b=>b.toString(16).padStart(2,'0')).join('');
 let state=null,baseline='',busy=false,blocked=false,current=null,editing=null,draftDate='',draftTime='',calendar=null,rename=null,toastTimer;
 const config=typeof window!=='undefined'?window.YART_TRACKER:null;
+let hideDone=false;try{hideDone=localStorage.getItem('yart_tracker_hide_done')==='true';}catch{}
 function status(text,kind=''){$('sync').textContent=text;$('sync').dataset.kind=kind;}
 function toast(text,kind=''){$('toast').textContent=text;$('toast').dataset.kind=kind;$('toast').classList.add('visible');document.querySelectorAll('.dialog-notice').forEach(e=>e.remove());const top=[...document.querySelectorAll('dialog[open]')].at(-1);if(top){const notice=document.createElement('div');notice.className='dialog-notice';notice.setAttribute('role','status');notice.textContent=text;top.append(notice);}clearTimeout(toastTimer);toastTimer=setTimeout(()=>{$('toast').classList.remove('visible');document.querySelectorAll('.dialog-notice').forEach(e=>e.remove());},6000);}
 function currentCard(board=state){return board?.cols.find(c=>c.id===current?.colId)?.cards.find(c=>c.id===current?.cardId);}
@@ -47,9 +49,9 @@ async function commit(next){
     const fresh=await fetchBoard();
     if(JSON.stringify(fresh)!==baseline){state=fresh;baseline=JSON.stringify(fresh);remember(fresh);render();toast('Доску изменили с другого устройства. Проверь обновлённую карточку и повтори правку.','error');status('Есть новые изменения');return false;}
     const r=await fetch(config.url,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF':config.csrf||'','X-Board-Version':await fingerprint(fresh)},body:JSON.stringify(next),signal:AbortSignal.timeout(15000)});
-    if(!r.ok)throw new Error('Сохранение не подтверждено');
+    if(!r.ok){const detail=await r.json().catch(()=>({}));throw new Error(detail.error||'Сохранение не подтверждено');}
     state=next;baseline=JSON.stringify(next);remember(next);render();status('Сохранено в облаке');return true;
-  }catch(e){blocked=true;status('Проверь сохранение','error');toast('Сервер не подтвердил сохранение. Обнови доску, прежде чем повторять правку.','error');return false;}
+  }catch(e){blocked=true;status('Проверь сохранение','error');toast((e.message||'Сервер не подтвердил сохранение.')+' Обнови доску перед повторной правкой.','error');return false;}
   finally{busy=false;document.body.classList.remove('saving');}
 }
 function render(){
@@ -71,7 +73,9 @@ function renderCard(){
   const done=card.items.filter(i=>i.done).length;
   $('progressLabel').textContent=done+' из '+card.items.length+' выполнено';$('progressFill').style.width=(card.items.length?done/card.items.length*100:0)+'%';
   $('cardDate').innerHTML=svg('calendar')+esc(fmtDeadline(card));$('cardDate').className='date-button '+dueClass(card.deadline,card.deadlineTime);
-  $('items').innerHTML=card.items.map((item,index)=>`<div class="task-row ${item.done?'done':''}" data-index="${index}"><input type="checkbox" aria-label="Выполнено: ${esc(item.text)}" data-action="toggle" ${item.done?'checked':''}><button class="task-title" data-action="edit-task">${esc(item.text)}</button><button class="task-date ${dueClass(item.deadline,item.deadlineTime)}" data-action="task-date" aria-label="Срок задачи ${esc(item.text)}: ${esc(fmtDeadline(item))}">${svg('calendar')}<span>${esc(fmtDeadline(item))}</span></button><button class="icon-btn edit-task" data-action="edit-task" aria-label="Редактировать задачу">${svg('edit')}</button><button class="icon-btn delete-task" data-action="delete-task" aria-label="Удалить задачу">${svg('trash')}</button></div>`).join('')||'<p class="empty-list">Пока нет задач. Начни с первой.</p>';
+  const filter=$('toggleDone');filter.textContent=hideDone?'Показать сделанное':'Скрыть сделанное';filter.setAttribute('aria-pressed',String(hideDone));
+  $('hiddenDone').textContent=hideDone&&done?'Скрыто выполненных: '+done:'';$('hiddenDone').hidden=!(hideDone&&done);
+  $('items').innerHTML=visibleItems(card.items,hideDone).map(({item,index})=>`<div class="task-row ${item.done?'done':''}" data-index="${index}"><input type="checkbox" aria-label="Выполнено: ${esc(item.text)}" data-action="toggle" ${item.done?'checked':''}><button class="task-title" data-action="edit-task">${esc(item.text)}</button><button class="task-date ${dueClass(item.deadline,item.deadlineTime)}" data-action="task-date" aria-label="Срок задачи ${esc(item.text)}: ${esc(fmtDeadline(item))}">${svg('calendar')}<span>${esc(fmtDeadline(item))}</span></button><button class="icon-btn edit-task" data-action="edit-task" aria-label="Редактировать задачу">${svg('edit')}</button><button class="icon-btn delete-task" data-action="delete-task" aria-label="Удалить задачу">${svg('trash')}</button></div>`).join('')||'<p class="empty-list">'+(hideDone&&card.items.length?'Всё сделано. Нажми «Показать сделанное», чтобы увидеть выполненные задачи.':'Пока нет задач. Начни с первой.')+'</p>';
 }
 function openCard(colId,cardId){current={colId,cardId};cancelForm();renderCard();$('cardDialog').showModal();}
 function cancelForm(){editing=null;draftDate='';draftTime='';$('taskText').value='';$('taskForm').hidden=true;$('newTask').hidden=false;}
@@ -115,6 +119,7 @@ function nameDialog(mode,colId){
 function wire(){
   $('today').textContent=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',timeZone:'Europe/Moscow'}).format(new Date());
   $('refresh').onclick=()=>refresh();
+  $('toggleDone').onclick=()=>{hideDone=!hideDone;try{localStorage.setItem('yart_tracker_hide_done',String(hideDone));}catch{}renderCard();};
   $('board').onclick=event=>{const target=event.target.closest('button');if(!target||busy)return;const colId=target.closest('[data-col]')?.dataset.col;
     if(target.dataset.card)openCard(colId,target.dataset.card);
     else if(target.dataset.action==='add-card')nameDialog('newCard',colId);
@@ -126,7 +131,7 @@ function wire(){
     const index=Number(row.dataset.index),item=currentCard()?.items[index];if(!item)return;
     if(button.dataset.action==='edit-task')taskForm(index);
     else if(button.dataset.action==='task-date')openDate(item.deadline,item.deadlineTime,async(date,time)=>commit(changeItem(state,current.colId,current.cardId,item.id||index,{deadline:date,deadlineTime:time})),button);
-    else if(button.dataset.action==='delete-task'&&confirm('Удалить задачу «'+item.text+'»?')){const next=clone(state);currentCard(next).items.splice(index,1);if(await commit(next))cancelForm();}
+    else if(button.dataset.action==='delete-task'&&confirm('Удалить задачу «'+item.text+'»?')){const next=clone(state);currentCard(next).items.splice(index,1);if(await commit(next)){cancelForm();toast('Задача удалена');}}
   };
   $('items').onchange=async event=>{const index=Number(event.target.closest('[data-index]')?.dataset.index),checked=event.target.checked;if(busy){event.target.checked=!checked;return;}if(!await commit(changeItem(state,current.colId,current.cardId,index,{done:checked})))renderCard();};
   $('newTask').onclick=()=>taskForm();$('cancelTask').onclick=cancelForm;$('taskForm').onsubmit=submitTask;
