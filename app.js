@@ -1,5 +1,31 @@
 const $=id=>document.getElementById(id);
 export const clone=value=>JSON.parse(JSON.stringify(value));
+// Merge independent edits by stable column/card/task IDs; never overwrite a conflict.
+export function mergeBoard(base,ours,theirs){
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const conflict=()=>Object.assign(new Error('Эту задачу или карточку уже изменили. Показаны свежие данные; проверь свою правку перед повторным сохранением.'),{conflict:true});
+  const merge=(before,wanted,current)=>{
+    if(same(wanted,before))return current;
+    if(same(current,before)||same(wanted,current))return wanted;
+    if(Array.isArray(before)&&Array.isArray(wanted)&&Array.isArray(current)){
+      const indexed=items=>items.every(x=>x&&typeof x.id==='string')&&new Set(items.map(x=>x.id)).size===items.length;
+      if(![before,wanted,current].every(indexed))throw conflict();
+      const b=new Map(before.map(x=>[x.id,x])),w=new Map(wanted.map(x=>[x.id,x])),c=new Map(current.map(x=>[x.id,x]));
+      const ids=[...c.keys(),...[...w.keys()].filter(id=>!c.has(id))],out=[];
+      for(const id of ids){const value=merge(b.get(id),w.get(id),c.get(id));if(value!==undefined)out.push(value);}
+      return out;
+    }
+    if(before&&wanted&&current&&[before,wanted,current].every(x=>typeof x==='object'&&!Array.isArray(x))){
+      const entries=[];
+      for(const key of new Set([...Object.keys(before),...Object.keys(wanted),...Object.keys(current)])){
+        const value=merge(before[key],wanted[key],current[key]);if(value!==undefined)entries.push([key,value]);
+      }
+      return Object.fromEntries(entries);
+    }
+    throw conflict();
+  };
+  return clone(merge(base,ours,theirs));
+}
 export const visibleItems=(items,hideDone)=>items.map((item,index)=>({item,index})).filter(({item})=>!hideDone||!item.done);
 export function validDate(value){if(value==='')return true;if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;const d=new Date(value+'T12:00:00Z');return Number.isFinite(+d)&&d.toISOString().slice(0,10)===value;}
 export const validTime=value=>value===''||/^([01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -44,14 +70,20 @@ async function commit(next){
   if(blocked){toast('Сначала обнови доску: связь с облаком ещё не восстановлена.','error');return false;}
   if(!validBoard(next)){toast('Не получилось подготовить изменение','error');return false;}
   if(JSON.stringify(next)===baseline)return true;
+  const before=JSON.parse(baseline);
   busy=true;document.body.classList.add('saving');status('Сохраняю…');
   try{
-    const fresh=await fetchBoard();
-    if(JSON.stringify(fresh)!==baseline){state=fresh;baseline=JSON.stringify(fresh);remember(fresh);render();toast('Доску изменили с другого устройства. Проверь обновлённую карточку и повтори правку.','error');status('Есть новые изменения');return false;}
-    const r=await fetch(config.url,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF':config.csrf||'','X-Board-Version':await fingerprint(fresh)},body:JSON.stringify(next),signal:AbortSignal.timeout(15000)});
-    if(!r.ok){const detail=await r.json().catch(()=>({}));throw new Error(detail.error||'Сохранение не подтверждено');}
-    state=next;baseline=JSON.stringify(next);remember(next);render();status('Сохранено в облаке');return true;
-  }catch(e){blocked=true;status('Проверь сохранение','error');toast((e.message||'Сервер не подтвердил сохранение.')+' Обнови доску перед повторной правкой.','error');return false;}
+    for(let attempt=0;attempt<4;attempt++){
+      const fresh=await fetchBoard();let merged;
+      try{merged=mergeBoard(before,next,fresh);}catch(e){if(e.conflict){state=fresh;baseline=JSON.stringify(fresh);remember(fresh);render();}throw e;}
+      if(JSON.stringify(merged)!==JSON.stringify(fresh)){
+        const r=await fetch(config.url,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF':config.csrf||'','X-Board-Version':await fingerprint(fresh)},body:JSON.stringify(merged),signal:AbortSignal.timeout(15000)});
+        if(r.status===409){if(attempt<3){await new Promise(resolve=>setTimeout(resolve,150*(attempt+1)));continue;}throw Object.assign(new Error('Доска сейчас сохраняется. Повтори свою правку через несколько секунд.'),{conflict:true});}
+        if(!r.ok){const detail=await r.json().catch(()=>({}));throw new Error(detail.error||'Сохранение не подтверждено');}
+      }
+      state=merged;baseline=JSON.stringify(merged);remember(merged);render();status('Сохранено в облаке');return true;
+    }
+  }catch(e){blocked=!e.conflict;status(e.conflict?'Есть изменения в этой записи':'Проверь сохранение','error');toast((e.message||'Сервер не подтвердил сохранение.')+(e.conflict?'':' Обнови доску перед повторной правкой.'),'error');return false;}
   finally{busy=false;document.body.classList.remove('saving');}
 }
 function render(){
